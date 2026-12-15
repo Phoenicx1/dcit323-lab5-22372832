@@ -9,7 +9,7 @@
     "start:http": "node src/index-http.ts",
     "dev:http": "node --watch src/index-http.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test src/lab5.test.ts"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
