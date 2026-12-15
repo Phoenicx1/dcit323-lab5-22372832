@@ -1,9 +1,6 @@
+
 import { Router } from "express";
-import {
-  addExpense,
-  summarize,
-  isCategory,
-} from "../logic.ts";
+import { addExpense, isCategory } from "../logic.ts";
 import {
   findExpense,
   updateExpense,
@@ -20,129 +17,121 @@ import {
   today,
   MESSAGES,
 } from "../validate.ts";
+import { methodNotAllowed } from "../middleware.ts";
 
 export function expensesRouter(file: string): Router {
   const router = Router();
 
-  router.get("/", async (req, res, next) => {
-    try {
-      let expenses = await loadExpenses(file);
+  router.route("/")
+    .get(async (req, res, next) => {
+      try {
+        let expenses = await loadExpenses(file);
 
-      const category = req.query.category;
-      const month = req.query.month;
+        const category = req.query.category;
+        const month = req.query.month;
 
-      if (category !== undefined) {
-        if (typeof category !== "string" || !isCategory(category)) {
+        if (category !== undefined &&
+            (typeof category !== "string" || !isCategory(category))) {
           res.status(400).json({ error: MESSAGES.category });
           return;
         }
-      }
 
-      if (month !== undefined) {
-        if (typeof month !== "string" || !isMonth(month)) {
+        if (month !== undefined &&
+            (typeof month !== "string" || !isMonth(month))) {
           res.status(400).json({ error: MESSAGES.month });
           return;
         }
+
+        expenses = filterExpenses(expenses, {
+          category: typeof category === "string" ? category : undefined,
+          month: typeof month === "string" ? month : undefined,
+        });
+
+        res.json(expenses);
+      } catch (error) {
+        next(error);
       }
+    })
+    .post(async (req, res, next) => {
+      try {
+        const result = validateDraft(req.body, today());
 
-      expenses = filterExpenses(expenses, {
-        category: typeof category === "string" ? category : undefined,
-        month: typeof month === "string" ? month : undefined,
-      });
+        if (!result.ok) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
 
-      res.json(expenses);
-    } catch (error) {
-      next(error);
-    }
-  });
+        const expenses = await loadExpenses(file);
+        const updated = addExpense(expenses, result.value);
 
-  router.post("/", async (req, res, next) => {
-    try {
-      const result = validateDraft(req.body, today());
-
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
+        await saveExpenses(updated, file);
+        res.status(201).json(updated[updated.length - 1]);
+      } catch (error) {
+        next(error);
       }
+    })
+    .all(methodNotAllowed);
 
-      const expenses = await loadExpenses(file);
-      const updated = addExpense(expenses, result.value);
+  router.route("/:id")
+    .get(async (req, res, next) => {
+      try {
+        const expenses = await loadExpenses(file);
+        const expense = findExpense(expenses, req.params.id);
 
-      await saveExpenses(updated, file);
-      res.status(201).json(updated[updated.length - 1]);
-    } catch (error) {
-      next(error);
-    }
-  });
+        if (!expense) {
+          res.status(404).json({ error: "Expense not found" });
+          return;
+        }
 
-  router.get("/:id", async (req, res, next) => {
-    try {
-      const expenses = await loadExpenses(file);
-      const expense = findExpense(expenses, req.params.id);
-
-      if (!expense) {
-        res.status(404).json({ error: "Expense not found" });
-        return;
+        res.json(expense);
+      } catch (error) {
+        next(error);
       }
+    })
+    .patch(async (req, res, next) => {
+      try {
+        const expenses = await loadExpenses(file);
+        const expense = findExpense(expenses, req.params.id);
 
-      res.json(expense);
-    } catch (error) {
-      next(error);
-    }
-  });
+        if (!expense) {
+          res.status(404).json({ error: "Expense not found" });
+          return;
+        }
 
-  router.patch("/:id", async (req, res, next) => {
-    try {
-      const expenses = await loadExpenses(file);
-      const expense = findExpense(expenses, req.params.id);
+        const result = validatePatch(req.body);
 
-      if (!expense) {
-        res.status(404).json({ error: "Expense not found" });
-        return;
+        if (!result.ok) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+
+        const updated = updateExpense(expenses, expense.id, result.value);
+        await saveExpenses(updated, file);
+
+        res.json(updated.find(item => item.id === expense.id));
+      } catch (error) {
+        next(error);
       }
+    })
+    .delete(async (req, res, next) => {
+      try {
+        const expenses = await loadExpenses(file);
+        const expense = findExpense(expenses, req.params.id);
 
-      const result = validatePatch(req.body);
+        if (!expense) {
+          res.status(404).json({ error: "Expense not found" });
+          return;
+        }
 
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
+        const updated = expenses.filter(item => item.id !== expense.id);
+        await saveExpenses(updated, file);
+
+        res.status(204).end();
+      } catch (error) {
+        next(error);
       }
-
-      const updated = updateExpense(expenses, expense.id, result.value);
-      await saveExpenses(updated, file);
-
-      res.json(updated.find(item => item.id === expense.id));
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  router.delete("/:id", async (req, res, next) => {
-    try {
-      const expenses = await loadExpenses(file);
-      const expense = findExpense(expenses, req.params.id);
-
-      if (!expense) {
-        res.status(404).json({ error: "Expense not found" });
-        return;
-      }
-
-      const updated = expenses.filter(item => item.id !== expense.id);
-      await saveExpenses(updated, file);
-
-      res.status(204).end();
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  router.all("/:id", (_req, res) => {
-    res.status(405).json({ error: "Method not allowed" });
-  });
-
-  router.all("/", (_req, res) => {
-    res.status(405).json({ error: "Method not allowed" });
-  });
+    })
+    .all(methodNotAllowed);
 
   return router;
 }

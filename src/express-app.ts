@@ -1,3 +1,4 @@
+
 import express from "express";
 import cors from "cors";
 import type { Express } from "express";
@@ -9,28 +10,30 @@ import {
   notFound,
   handleErrors,
 } from "./middleware.ts";
-import { loadExpenses, dataFile } from "./store.ts";
+import { loadExpenses, dataFile, budgetsFile } from "./store.ts";
 import { summarize, filterByMonth } from "./logic.ts";
 import { isMonth, MESSAGES } from "./validate.ts";
 import { budgetsRouter } from "./routes/budgets.ts";
-import { budgetsFile } from "./store.ts";
+import { ALLOWED_ORIGIN } from "./http.ts";
 
 export function createExpressApp(options: AppOptions = {}): Express {
   const app = express();
   const file = options.expensesFile ?? dataFile();
 
-  app.use(cors({ origin: "http://localhost:5173" }));
-  app.use(express.json());
+  app.use(cors({ origin: ALLOWED_ORIGIN }));
   app.use(logRequests);
+  app.use(express.json());
 
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
   });
-
   app.all("/health", methodNotAllowed);
 
   app.use("/expenses", expensesRouter(file));
-  app.use("/budgets", budgetsRouter(file, options.budgetsFile ?? budgetsFile()));
+  app.use(
+    "/budgets",
+    budgetsRouter(file, options.budgetsFile ?? budgetsFile()),
+  );
 
   app.get("/summary", async (req, res, next) => {
     try {
@@ -52,7 +55,6 @@ export function createExpressApp(options: AppOptions = {}): Express {
       next(error);
     }
   });
-
   app.all("/summary", methodNotAllowed);
 
   app.use(notFound);
