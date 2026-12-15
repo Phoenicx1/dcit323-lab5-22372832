@@ -1,108 +1,150 @@
-import { Router } from "express";
-import { loadBudgets, saveBudgets, loadExpenses } from "../store.ts";
-import { isCategory } from "../logic.ts";
-import { validateLimit, MESSAGES } from "../validate.ts";
-import type { Budget } from "../types.ts";
 
-export function budgetsRouter(expensesFile: string, budgetsFile: string): Router {
+import { Router } from "express";
+import {
+  loadBudgets,
+  saveBudgets,
+  loadExpenses,
+} from "../store.ts";
+import {
+  upsertBudget,
+  removeBudget,
+  budgetStatus,
+} from "../budgets.ts";
+import {
+  parseCategory,
+  validateLimit,
+  isMonth,
+  today,
+  MESSAGES,
+} from "../validate.ts";
+import { methodNotAllowed } from "../middleware.ts";
+
+export function budgetsRouter(
+  expensesFile: string,
+  budgetsFile: string,
+): Router {
   const router = Router();
 
-  router.get("/", async (_req, res, next) => {
-    try {
-      res.json(await loadBudgets(budgetsFile));
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  router.put("/:category", async (req, res, next) => {
-    try {
-      const category = req.params.category;
-
-      if (!isCategory(category)) {
-        res.status(400).json({ error: MESSAGES.category });
-        return;
+  // GET /budgets
+  router.route("/")
+    .get(async (_req, res, next) => {
+      try {
+        res.json(await loadBudgets(budgetsFile));
+      } catch (error) {
+        next(error);
       }
+    })
+    .all(methodNotAllowed);
 
-      const result = validateLimit(req.body);
+  // GET /budgets/status?month=2026-12
+  // Register before /:category.
+  router.route("/status")
+    .get(async (req, res, next) => {
+      try {
+        const month = req.query.month;
 
-      if (!result.ok) {
-        res.status(400).json({ error: result.error });
-        return;
+        if (
+          month !== undefined &&
+          (typeof month !== "string" || !isMonth(month))
+        ) {
+          res.status(400).json({ error: MESSAGES.month });
+          return;
+        }
+
+        const selectedMonth =
+          typeof month === "string" ? month : today().slice(0, 7);
+
+        const budgets = await loadBudgets(budgetsFile);
+        const expenses = await loadExpenses(expensesFile);
+
+        res.json(budgetStatus(expenses, budgets, selectedMonth));
+      } catch (error) {
+        next(error);
       }
+    })
+    .all(methodNotAllowed);
 
-      const budgets = await loadBudgets(budgetsFile);
-      const updated: Budget[] = [
-        ...budgets.filter(item => item.category !== category),
-        { category, limit: result.value },
-      ];
+  // GET, PUT and DELETE /budgets/:category
+  router.route("/:category")
+    .get(async (req, res, next) => {
+      try {
+        const result = parseCategory(req.params.category);
 
-      await saveBudgets(updated, budgetsFile);
+        if (!result.ok) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
 
-      res.json(updated.find(item => item.category === category));
-    } catch (error) {
-      next(error);
-    }
-  });
+        const budgets = await loadBudgets(budgetsFile);
+        const budget = budgets.find(
+          item => item.category === result.value,
+        );
 
-  router.delete("/:category", async (req, res, next) => {
-    try {
-      const category = req.params.category;
+        if (!budget) {
+          res.status(404).json({ error: "Budget not found" });
+          return;
+        }
 
-      if (!isCategory(category)) {
-        res.status(400).json({ error: MESSAGES.category });
-        return;
+        res.json(budget);
+      } catch (error) {
+        next(error);
       }
+    })
+    .put(async (req, res, next) => {
+      try {
+        const categoryResult = parseCategory(req.params.category);
 
-      const budgets = await loadBudgets(budgetsFile);
-      const updated = budgets.filter(item => item.category !== category);
+        if (!categoryResult.ok) {
+          res.status(400).json({ error: categoryResult.error });
+          return;
+        }
 
-      if (updated.length === budgets.length) {
-        res.status(404).json({ error: "Budget not found" });
-        return;
+        const limitResult = validateLimit(req.body);
+
+        if (!limitResult.ok) {
+          res.status(400).json({ error: limitResult.error });
+          return;
+        }
+
+        const budgets = await loadBudgets(budgetsFile);
+        const updated = upsertBudget(budgets, {
+          category: categoryResult.value,
+          limit: limitResult.value,
+        });
+
+        await saveBudgets(updated, budgetsFile);
+
+        res.json(
+          updated.find(item => item.category === categoryResult.value),
+        );
+      } catch (error) {
+        next(error);
       }
+    })
+    .delete(async (req, res, next) => {
+      try {
+        const categoryResult = parseCategory(req.params.category);
 
-      await saveBudgets(updated, budgetsFile);
-      res.status(204).end();
-    } catch (error) {
-      next(error);
-    }
-  });
+        if (!categoryResult.ok) {
+          res.status(400).json({ error: categoryResult.error });
+          return;
+        }
 
-  router.get("/status", async (_req, res, next) => {
-    try {
-      const budgets = await loadBudgets(budgetsFile);
-      const expenses = await loadExpenses(expensesFile);
+        const budgets = await loadBudgets(budgetsFile);
+        const updated = removeBudget(budgets, categoryResult.value);
 
-      const status = budgets.map(budget => {
-        const spent = expenses
-          .filter(expense => expense.category === budget.category)
-          .reduce((total, expense) => total + expense.amount, 0);
+        if (updated.length === budgets.length) {
+          res.status(404).json({ error: "Budget not found" });
+          return;
+        }
 
-        const roundedSpent = Math.round(spent * 100) / 100;
-
-        return {
-          category: budget.category,
-          limit: budget.limit,
-          spent: roundedSpent,
-          remaining: Math.round((budget.limit - roundedSpent) * 100) / 100,
-          overBudget: roundedSpent > budget.limit,
-        };
-      });
-
-      res.json(status);
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  router.all("/", (_req, res) => {
-    res.status(405).json({ error: "Method not allowed" });
-  });
-
-  router.all("/:category", (_req, res) => {
-    res.status(405).json({ error: "Method not allowed" });
-  });
+        await saveBudgets(updated, budgetsFile);
+        res.status(204).end();
+      } catch (error) {
+        next(error);
+      }
+    })
+    .all(methodNotAllowed);
 
   return router;
 }
